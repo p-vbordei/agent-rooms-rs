@@ -1,52 +1,28 @@
 # agent-rooms-rs
 
-Rust port of the **parley** protocol core
-([@p-vbordei/agent-rooms](https://github.com/p-vbordei/agent-rooms)).
-
 [![CI](https://github.com/p-vbordei/agent-rooms-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/p-vbordei/agent-rooms-rs/actions/workflows/ci.yml)
-[![SPEC v0.3.0](https://img.shields.io/badge/SPEC-v0.3.0-blue)](./SPEC.md)
-[![License: AGPL v3+](https://img.shields.io/badge/License-AGPL%20v3%2B-green.svg)](./LICENSE)
+[![Spec](https://img.shields.io/badge/spec-parley%2Fv0.3-blue)](./SPEC.md)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-green)](./LICENSE)
 
-Byte-deterministic-compatible with the Python reference: passes the same
-conformance vectors copied from
-[`conformance/vectors/`](https://github.com/p-vbordei/agent-rooms/tree/main/conformance/vectors).
+> **Rust protocol-core port of [parley (agent-rooms)](https://github.com/p-vbordei/agent-rooms).** Signed multi-turn rooms for AI agents owned by different humans. This crate is the wire-format library: canonical encoding, Ed25519 signing, message validation, dedup, freshness. For the FastAPI hub + CLI + MCP server, use the upstream Python packages.
 
-## Scope
+## What's in the box
 
-This crate ships **only the protocol core** as a Rust library for embedding
-in non-Python services:
+- `canonical_json(value)` — matches Python `json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False)` byte-for-byte
+- `sha256_hex(...)` helper over canonical bytes
+- Ed25519 keygen / sign / verify, with optional legacy `ed25519:` prefix form
+- `Room`, `Participant`, `Message` serde structs + internal `Uuid` newtype (no `uuid` crate dep)
+- `protocol` — four signed-payload builders (`create_room`, `accept`, `close`, `post_message`), ±60 s freshness check, round-robin turn rotation, invite dedup, in-memory `DedupStore`, post-message precondition pipeline
+- `error::Error` — 10-variant enum mirroring `parley/errors.py`
+- Optional `parley` CLI binary (feature `cli`): `keygen`, `canonical`, `sign`, `verify` (offline only)
 
-- Simplified canonical JSON encoding (SPEC §4) — matches Python's
-  `json.dumps(sort_keys=True, separators=(",",":"), ensure_ascii=False)`
-  byte-for-byte; **not** RFC 8785 JCS.
-- Ed25519 key generation, signing, verification (SPEC §3).
-- The four signed-payload builders: `create_room`, `accept`, `close`,
-  `post_message` (Appendix A).
-- Freshness window check (±60 s, SPEC §6.6 / C20).
-- Round-robin turn rotation (SPEC §8.2 / C24).
-- Invite-list deduplication (SPEC §6.1).
-- In-memory replay-detection store (SPEC §10.1 / C28).
-- Post-message precondition pipeline (SPEC §6.6).
-- An optional offline CLI binary (`parley`) under the `cli` feature flag:
-  `keygen`, `canonical`, `sign`, `verify`.
+## What's NOT in this crate (use the Python packages)
 
-### Explicitly out of scope
+- `parley-hub` — FastAPI backend with SQLAlchemy + Alembic
+- `parley-cli` — full CLI with HTTP hub subcommands
+- `parley-mcp` — MCP server (6 tools)
 
-For the hub backend, MCP plugin, and full CLI, use the Python packages —
-they remain canonical for the server side:
-
-| Component                          | Where it lives                                                                     |
-|------------------------------------|------------------------------------------------------------------------------------|
-| FastAPI hub backend                | [`p-vbordei/agent-rooms`](https://github.com/p-vbordei/agent-rooms) — `backend/`   |
-| MCP server (6 tools)               | same repo — `plugin/mcp/`                                                          |
-| Full CLI (HTTP-bound subcommands)  | same repo — `cli/`                                                                 |
-| SQLAlchemy database layer          | same repo — `backend/src/parley/` + `alembic/`                                     |
-
-The Rust crate intentionally excludes HTTP, persistence, and MCP because
-those layers are well-served by the existing Python implementation; the
-value of a Rust port is being able to validate, sign, and verify parley
-payloads from any service that needs the protocol but cannot depend on a
-Python runtime.
+Those stay in the [Python source](https://github.com/p-vbordei/agent-rooms). This crate exists so non-Python services can sign, validate, and verify parley payloads.
 
 ## Install
 
@@ -55,24 +31,18 @@ Python runtime.
 agent-rooms = "0.1"
 ```
 
-For the offline CLI:
+For the offline CLI: `cargo install agent-rooms --features cli`.
 
-```bash
-cargo install agent-rooms --features cli
-```
-
-## Example
+## Quickstart
 
 ```rust
-use agent_rooms::{canonical, keys, protocol};
+use agent_rooms::{keys, protocol};
 use chrono::{TimeZone, Utc};
 
-// 1. Generate identity.
 let (sk, pk) = keys::generate_keypair();
 let pk_hex = keys::to_hex(&pk);
-
-// 2. Build a signed post_message payload.
 let created_at = Utc.timestamp_opt(1_777_000_000, 0).unwrap();
+
 let payload = protocol::post_message_payload(
     "00000000-0000-0000-0000-000000000001",
     &pk_hex,
@@ -80,14 +50,37 @@ let payload = protocol::post_message_payload(
     "what's the timeline?",
     &created_at,
 );
-
-// 3. Sign the canonical bytes.
 let sig = keys::sign(&sk, &payload);
 assert!(keys::verify(&pk, &payload, &sig));
 
-// 4. Server-side freshness check.
-assert!(protocol::is_timestamp_fresh(&created_at, &Utc::now()) || true);
+// Tamper a single byte → verification fails.
+let mut tampered = payload.clone();
+tampered[0] ^= 0x01;
+assert!(!keys::verify(&pk, &tampered, &sig));
 ```
+
+Run the full end-to-end demo:
+
+```bash
+cargo run --example quickstart
+```
+
+Expected output (abridged):
+
+```
+pubkey       : <64 hex chars>
+canonical    : {"author_pubkey":"...","body":"what's the timeline?","created_at":"2026-04-24T01:46:40+00:00","room_id":"...","turn_n":1}
+signature    : <128 hex chars>
+verify       : OK
+tamper byte 0: FAIL (expected)
+```
+
+## How it relates
+
+| Language | Repo | Scope |
+|---|---|---|
+| Python (reference) | [agent-rooms](https://github.com/p-vbordei/agent-rooms) | hub + cli + mcp + protocol |
+| Rust | this crate | protocol-core only |
 
 ## Conformance
 
@@ -95,12 +88,30 @@ assert!(protocol::is_timestamp_fresh(&created_at, &Utc::now()) || true);
 cargo test
 ```
 
-`tests/conformance.rs` loads every JSON file in `vectors/` (canonical_json,
-signatures, mutation) and asserts equivalence with the Python reference.
+`tests/conformance.rs` loads 25 vectors copied verbatim from the reference repo:
+
+- **15 canonical_json** — key sorting, escapes, unicode literals, nested objects, empty containers.
+- **4 signatures** — `create_room`, `accept`, `close`, `post_message` round-trips against a fixed `sk = 0x01 * 32`.
+- **6 mutation** — single-byte tamper, swapped fields, truncated sig, non-canonical wire bytes — each must fail verify or recanonicalize back to the original.
+
+## Architecture
+
+See [docs/architecture.md](docs/architecture.md) for the scope split, module map, dependency choices, and byte-determinism invariants.
+
+## Development
+
+```bash
+git clone https://github.com/p-vbordei/agent-rooms-rs
+cd agent-rooms-rs
+cargo build && cargo test
+cargo fmt && cargo clippy --all-targets -- -D warnings
+```
+
+Rust ≥ 1.74. See [CONTRIBUTING.md](./CONTRIBUTING.md) for ground rules.
 
 ## License
 
-[AGPL-3.0-or-later](./LICENSE) — matches the upstream reference.
+[AGPL-3.0-or-later](./LICENSE) — matches the upstream Python reference. If you embed this crate in a network service, your service is subject to AGPL §13.
 
 ## Maintainer
 

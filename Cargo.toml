@@ -33,5 +33,9 @@ name = "parley"
 path = "src/bin/parley.rs"
 required-features = ["cli"]
 
+[[example]]
+name = "quickstart"
+path = "examples/quickstart.rs"
+
 [dev-dependencies]
 base64 = "0.22"
